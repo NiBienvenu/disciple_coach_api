@@ -139,15 +139,15 @@ class LevelProgressionService
         if ($status === LessonProgressStatus::Completed) {
             $this->assertLessonOpen($user, $lesson);
 
-            // Lessons ending with questions are completed by sending the answers.
-            $sent = LessonQuizAttempt::query()
+            // Lessons ending with questions are completed by passing them.
+            $passed = LessonQuizAttempt::query()
                 ->where('user_id', $user->id)
                 ->where('lesson_id', $lesson->id)
-                ->whereIn('status', [LessonQuizAttempt::PENDING, LessonQuizAttempt::APPROVED])
+                ->where('status', LessonQuizAttempt::APPROVED)
                 ->exists();
-            if (! $sent && $this->hasQuestions($lesson->id)) {
+            if (! $passed && $this->hasQuestions($lesson->id)) {
                 throw ValidationException::withMessages([
-                    'lesson' => ['Answer the questions at the end of this lesson first.'],
+                    'lesson' => ['Pass the questions at the end of this lesson first.'],
                 ]);
             }
         }
@@ -215,14 +215,14 @@ class LevelProgressionService
             ->where('status', LessonProgressStatus::Completed)
             ->count();
 
-        // Every lesson's answers must also be approved by the coach.
+        // Every lesson's questions must also be passed.
         return $completed === $lessonIds->count()
             && $this->unclearedLessonIds($user, $lessonIds->all()) === [];
     }
 
     /**
      * The lesson before [lesson] (same level, by order) must be cleared:
-     * when it ends with questions, the coach approved the answers.
+     * when it ends with questions, the disciple passed them.
      */
     public function assertLessonOpen(User $user, Lesson $lesson): void
     {
@@ -234,7 +234,7 @@ class LevelProgressionService
             ->first(['id']);
 
         if ($previous !== null && $this->unclearedLessonIds($user, [$previous->id]) !== []) {
-            throw new AuthorizationException('Your coach must approve your answers to the previous lesson first.');
+            throw new AuthorizationException('Pass the questions of the previous lesson first.');
         }
     }
 
@@ -247,9 +247,9 @@ class LevelProgressionService
     }
 
     /**
-     * Lessons among [lessonIds] that end with questions whose answers the
-     * coach has not approved. A lesson completed before questions existed
-     * (no answers sent) stays cleared.
+     * Lessons among [lessonIds] that end with questions the disciple has not
+     * passed yet. A lesson completed before questions existed (no answers
+     * sent) stays cleared.
      *
      * @param  list<int>  $lessonIds
      * @return list<int>
