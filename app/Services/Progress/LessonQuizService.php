@@ -2,8 +2,6 @@
 
 namespace App\Services\Progress;
 
-use App\Enums\LessonProgressStatus;
-use App\Models\CoachDiscipleRelationship;
 use App\Models\Lesson;
 use App\Models\LessonPage;
 use App\Models\LessonQuizAttempt;
@@ -15,9 +13,10 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Answers to the questions at the end of a lesson. Sending them completes
- * the lesson; the next lesson opens once the coach approves them. The coach
- * can also reset them so the disciple answers again.
+ * Answers to the questions at the end of a lesson, graded right away.
+ * At the pass mark (80 %) the lesson is completed and the next one opens.
+ * Under it the disciple answers again, without being shown the right
+ * answers. The coach does not approve lessons: only the level quiz.
  */
 class LessonQuizService
 {
@@ -70,23 +69,29 @@ class LessonQuizService
             ];
         }
         $correct = count(array_filter($graded, fn ($g) => $g['is_correct']));
+        $score = round($correct / count($graded), 4);
+        $passed = LessonQuizAttempt::isPassing($score);
         $relationship = $this->progression->activeRelationshipForDisciple($user);
 
-        $attempt = DB::transaction(function () use ($user, $lesson, $graded, $correct, $relationship) {
+        $attempt = DB::transaction(function () use ($user, $lesson, $graded, $score, $passed, $relationship) {
             $attempt = LessonQuizAttempt::query()->updateOrCreate(
                 ['user_id' => $user->id, 'lesson_id' => $lesson->id],
                 [
                     'coach_id' => $relationship?->coach_id,
                     'relationship_id' => $relationship?->id,
-                    'status' => LessonQuizAttempt::PENDING,
-                    'score' => round($correct / count($graded), 4),
+                    'status' => $passed ? LessonQuizAttempt::APPROVED : LessonQuizAttempt::FAILED,
+                    'score' => $score,
                     'answers' => $graded,
                     'feedback' => null,
                     'submitted_at' => now(),
-                    'decided_at' => null,
+                    'decided_at' => now(),
                 ],
             );
-            $this->progression->completeLesson($user, $lesson);
+            if ($passed) {
+                $this->progression->completeLesson($user, $lesson);
+            } else {
+                $this->userCache->forgetProgressRelated($user->id);
+            }
 
             return $attempt;
         });
@@ -94,48 +99,10 @@ class LessonQuizService
         return $attempt->fresh();
     }
 
-    /** Coach decision: `approve` opens the next lesson, `reset` asks for new answers. */
-    public function decide(User $coach, LessonQuizAttempt $attempt, string $decision, ?string $feedback): LessonQuizAttempt
-    {
-        $this->assertCoachCanReview($coach, $attempt);
-
-        return DB::transaction(function () use ($coach, $attempt, $decision, $feedback) {
-            $attempt->fill([
-                'status' => $decision === 'approve' ? LessonQuizAttempt::APPROVED : LessonQuizAttempt::RESET,
-                'feedback' => $feedback,
-                'coach_id' => $coach->id,
-                'decided_at' => now(),
-            ])->save();
-
-            if ($decision === 'reset') {
-                // The lesson is open again until new answers are sent.
-                $this->progression->completeLesson(
-                    $attempt->user,
-                    $attempt->lesson,
-                    LessonProgressStatus::InProgress,
-                );
-            }
-            $this->userCache->forgetProgressRelated($attempt->user_id);
-
-            return $attempt->fresh();
-        });
-    }
-
-    public function canReview(User $coach, LessonQuizAttempt $attempt): bool
-    {
-        return $coach->id !== $attempt->user_id
-            && $coach->isApprovedCoach()
-            && CoachDiscipleRelationship::query()
-                ->active()
-                ->where('coach_id', $coach->id)
-                ->where('disciple_id', $attempt->user_id)
-                ->exists();
-    }
-
     /**
      * @return list<array<string, mixed>>
      */
-    public function attemptsFor(User $disciple, string $language): array
+    public function attemptsFor(User $disciple, string $language, bool $forCoach = false): array
     {
         $attempts = LessonQuizAttempt::query()
             ->where('user_id', $disciple->id)
@@ -150,14 +117,17 @@ class LessonQuizService
             ->get()
             ->keyBy('id');
 
-        return $attempts->map(fn (LessonQuizAttempt $a) => $this->payload($a, $pages, $language))->all();
+        return $attempts->map(fn (LessonQuizAttempt $a) => $this->payload($a, $pages, $language, $forCoach))->all();
     }
 
     /**
+     * The disciple never gets the right answers or which answers were wrong,
+     * so a retake is a real try. The coach sees everything.
+     *
      * @param  Collection<int, LessonPage>  $pages
      * @return array<string, mixed>
      */
-    public function payload(LessonQuizAttempt $attempt, Collection $pages, string $language): array
+    public function payload(LessonQuizAttempt $attempt, Collection $pages, string $language, bool $forCoach = false): array
     {
         return [
             'id' => $attempt->id,
@@ -168,11 +138,17 @@ class LessonQuizService
             'feedback' => $attempt->feedback,
             'submitted_at' => $attempt->submitted_at?->toIso8601String(),
             'decided_at' => $attempt->decided_at?->toIso8601String(),
-            'answers' => array_map(function (array $answer) use ($pages, $language) {
+            'pass_percent' => LessonQuizAttempt::PASS_PERCENT,
+            'correct_count' => count(array_filter($attempt->answers ?? [], fn ($a) => $a['is_correct'] ?? false)),
+            'total' => count($attempt->answers ?? []),
+            'answers' => array_map(function (array $answer) use ($pages, $language, $forCoach) {
                 $t = $pages->get($answer['page_id'])?->translationFor($language);
+                $row = $forCoach
+                    ? $answer
+                    : ['page_id' => $answer['page_id'], 'selected_index' => $answer['selected_index']];
 
                 return [
-                    ...$answer,
+                    ...$row,
                     'prompt' => $t?->title,
                     'choices' => $t?->choices ?? [],
                 ];
@@ -189,12 +165,5 @@ class LessonQuizService
             ->orderBy('order')
             ->get()
             ->keyBy('id');
-    }
-
-    private function assertCoachCanReview(User $coach, LessonQuizAttempt $attempt): void
-    {
-        if (! $this->canReview($coach, $attempt)) {
-            throw new AuthorizationException('You can only review answers of your assigned disciples.');
-        }
     }
 }

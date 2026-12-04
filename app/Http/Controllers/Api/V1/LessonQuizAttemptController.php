@@ -11,21 +11,16 @@ use App\Models\LessonQuizAttempt;
 use App\Models\User;
 use App\Policies\QuizAttemptPolicy;
 use App\Services\Progress\LessonQuizService;
-use App\Services\Progress\LevelProgressionService;
-use App\Services\Push\PushNotifier;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Validation\Rule;
 
-/** Answers to the end-of-lesson questions, and the coach's review of them. */
+/** Answers to the end-of-lesson questions, graded right away (pass mark 80 %). */
 class LessonQuizAttemptController extends Controller
 {
     public function __construct(
         private readonly LessonQuizService $quizzes,
-        private readonly LevelProgressionService $progression,
         private readonly QuizAttemptPolicy $policy,
-        private readonly PushNotifier $push,
     ) {}
 
     public function store(Request $request, Lesson $lesson): JsonResponse
@@ -38,21 +33,7 @@ class LessonQuizAttemptController extends Controller
         $user = $request->user();
         $attempt = $this->quizzes->submit($user, $lesson, $data['answers']);
 
-        $relationship = $this->progression->activeRelationshipForDisciple($user);
-        if ($attempt->status === LessonQuizAttempt::PENDING && $relationship !== null) {
-            $this->push->notify(
-                $relationship->coach,
-                ['fr' => 'Réponses à valider', 'en' => 'Answers to review'],
-                ['fr' => "{$user->name} a terminé la leçon {$lesson->code}.", 'en' => "{$user->name} finished lesson {$lesson->code}."],
-                [
-                    'type' => 'lesson_quiz_submitted',
-                    'attempt_id' => $attempt->id,
-                    'disciple_id' => $user->id,
-                    'relationship_id' => $relationship->id,
-                ],
-            );
-        }
-
+        // Graded right away: nothing for the coach to approve per lesson.
         return ApiResponse::success($this->payload($request, $attempt), status: 201);
     }
 
@@ -67,33 +48,7 @@ class LessonQuizAttemptController extends Controller
             throw new AuthorizationException('You can only view answers of your assigned disciples.');
         }
 
-        return ApiResponse::success($this->quizzes->attemptsFor($user, $this->language($request)));
-    }
-
-    /** Body: `decision` approve|reset, optional `feedback` shown to the disciple. */
-    public function decide(Request $request, LessonQuizAttempt $attempt): JsonResponse
-    {
-        $data = $request->validate([
-            'decision' => ['required', Rule::in(['approve', 'reset'])],
-            'feedback' => ['nullable', 'string', 'max:5000'],
-        ]);
-        $feedback = trim((string) ($data['feedback'] ?? '')) ?: null;
-        $updated = $this->quizzes->decide($request->user(), $attempt, $data['decision'], $feedback);
-
-        $approved = $data['decision'] === 'approve';
-        $code = $attempt->lesson?->code;
-        $this->push->notify(
-            $attempt->user,
-            $approved
-                ? ['fr' => 'Leçon validée 🎉', 'en' => 'Lesson approved 🎉']
-                : ['fr' => 'Votre coach vous demande de refaire les questions', 'en' => 'Your coach asks you to answer again'],
-            $feedback ?? ($approved
-                ? ['fr' => "La leçon {$code} est validée. La suite est ouverte.", 'en' => "Lesson {$code} is approved. The next one is open."]
-                : ['fr' => "Relisez la leçon {$code}, puis renvoyez vos réponses.", 'en' => "Read lesson {$code} again, then send your answers."]),
-            ['type' => 'lesson_quiz_decided', 'attempt_id' => $attempt->id, 'lesson_id' => $attempt->lesson_id, 'approved' => $approved ? '1' : '0'],
-        );
-
-        return ApiResponse::success($this->payload($request, $updated));
+        return ApiResponse::success($this->quizzes->attemptsFor($user, $this->language($request), forCoach: true));
     }
 
     /** @return array<string, mixed> */

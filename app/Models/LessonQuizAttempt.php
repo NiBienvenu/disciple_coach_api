@@ -5,14 +5,21 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
+/**
+ * The disciple's answers to a lesson's questions, graded by the app.
+ * At the pass mark or above the attempt is `approved` and the next lesson
+ * opens; under it the attempt is `failed` and the disciple answers again.
+ * The coach only approves at the end of a level (the level quiz).
+ */
 class LessonQuizAttempt extends Model
 {
-    public const PENDING = 'pending';
-
     public const APPROVED = 'approved';
 
-    /** The coach sent it back: the disciple answers again. */
-    public const RESET = 'reset';
+    /** Under the pass mark: the disciple answers the questions again. */
+    public const FAILED = 'failed';
+
+    /** Same pass mark as the level quizzes. */
+    public const PASS_PERCENT = Quiz::DEFAULT_PASS_PERCENT;
 
     /**
      * @var list<string>
@@ -56,5 +63,11 @@ class LessonQuizAttempt extends Model
     public function isApproved(): bool
     {
         return $this->status === self::APPROVED;
+    }
+
+    /** True when [score] (0..1) reaches the pass mark. */
+    public static function isPassing(float $score): bool
+    {
+        return round($score * 100, 2) >= self::PASS_PERCENT;
     }
 }

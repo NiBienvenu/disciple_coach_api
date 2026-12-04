@@ -15,7 +15,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
-class LessonQuizApprovalTest extends TestCase
+class LessonQuizGradingTest extends TestCase
 {
     use RefreshDatabase;
 
@@ -72,16 +72,6 @@ class LessonQuizApprovalTest extends TestCase
         ]);
     }
 
-    private function decide(int $attemptId, string $decision, ?string $feedback = null)
-    {
-        Sanctum::actingAs($this->coach);
-
-        return $this->postJson('/api/v1/lesson-quiz-attempts/'.$attemptId.'/decide', array_filter([
-            'decision' => $decision,
-            'feedback' => $feedback,
-        ]));
-    }
-
     private function completeSecond()
     {
         Sanctum::actingAs($this->disciple);
@@ -96,50 +86,60 @@ class LessonQuizApprovalTest extends TestCase
             ->assertUnprocessable();
     }
 
-    public function test_next_lesson_opens_only_after_coach_approval(): void
+    public function test_passing_answers_open_the_next_lesson_without_the_coach(): void
     {
-        $id = $this->send(0)
+        $this->send(1)
             ->assertCreated()
-            ->assertJsonPath('data.status', 'pending')
-            ->assertJsonPath('data.answers.0.is_correct', false)
-            ->assertJsonPath('data.answers.0.prompt', 'Qui ?')
-            ->json('data.id');
+            ->assertJsonPath('data.status', 'approved')
+            ->assertJsonPath('data.score', 1)
+            ->assertJsonPath('data.pass_percent', 80);
 
-        $this->completeSecond()->assertForbidden();
-
-        $this->decide($id, 'approve')->assertOk()->assertJsonPath('data.status', 'approved');
         $this->completeSecond()->assertOk();
     }
 
-    public function test_coach_reset_makes_the_disciple_answer_again(): void
+    public function test_failing_answers_must_be_sent_again_and_hide_the_right_answer(): void
     {
-        $id = $this->send(0)->json('data.id');
+        $response = $this->send(0)
+            ->assertCreated()
+            ->assertJsonPath('data.status', 'failed')
+            ->assertJsonPath('data.correct_count', 0)
+            ->assertJsonPath('data.answers.0.prompt', 'Qui ?');
+        $this->assertArrayNotHasKey('correct_index', $response->json('data.answers.0'));
+        $this->assertArrayNotHasKey('is_correct', $response->json('data.answers.0'));
 
-        $this->decide($id, 'reset', 'Relisez la page 3.')
-            ->assertOk()
-            ->assertJsonPath('data.status', 'reset')
-            ->assertJsonPath('data.feedback', 'Relisez la page 3.');
-
-        Sanctum::actingAs($this->disciple);
-        $this->getJson('/api/v1/me/lesson-quiz-attempts')->assertOk()->assertJsonPath('data.0.status', 'reset');
         $this->completeSecond()->assertForbidden();
 
-        $this->send(1)->assertCreated()->assertJsonPath('data.status', 'pending')->assertJsonPath('data.feedback', null);
+        $mine = $this->getJson('/api/v1/me/lesson-quiz-attempts')
+            ->assertOk()
+            ->assertJsonPath('data.0.status', 'failed');
+        $this->assertArrayNotHasKey('correct_index', $mine->json('data.0.answers.0'));
+
+        $this->send(1)->assertCreated()->assertJsonPath('data.status', 'approved');
+        $this->completeSecond()->assertOk();
     }
 
-    public function test_only_the_assigned_coach_decides(): void
+    public function test_no_coach_decision_route_anymore(): void
     {
         $id = $this->send(1)->json('data.id');
+        Sanctum::actingAs($this->coach);
+
+        $this->postJson('/api/v1/lesson-quiz-attempts/'.$id.'/decide', ['decision' => 'reset'])->assertNotFound();
+    }
+
+    public function test_only_the_assigned_coach_sees_the_answers(): void
+    {
+        $this->send(0);
         $stranger = User::factory()->create(['coach_status' => 'approved', 'is_active' => true]);
         $stranger->assignRole(AppRole::Coach->value);
         Sanctum::actingAs($stranger);
 
-        $this->postJson('/api/v1/lesson-quiz-attempts/'.$id.'/decide', ['decision' => 'approve'])->assertForbidden();
         $this->getJson('/api/v1/coach/disciples/'.$this->disciple->id.'/lesson-quiz-attempts')->assertForbidden();
 
         Sanctum::actingAs($this->coach);
         $this->getJson('/api/v1/coach/disciples/'.$this->disciple->id.'/lesson-quiz-attempts')
             ->assertOk()
-            ->assertJsonPath('data.0.answers.0.choices', ['A', 'B', 'C']);
+            ->assertJsonPath('data.0.answers.0.choices', ['A', 'B', 'C'])
+            ->assertJsonPath('data.0.answers.0.correct_index', 1)
+            ->assertJsonPath('data.0.answers.0.is_correct', false);
     }
 }
