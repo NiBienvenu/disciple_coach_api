@@ -32,7 +32,7 @@ class CertificateController extends Controller
         $user = $request->user();
         $certificate = Certificate::query()->where('user_id', $user->id)->first();
 
-        if ($certificate === null) {
+        if ($certificate === null || ! $this->certificates->hasCompletedJourney($user)) {
             return ApiResponse::error('Certificate not available yet.', [], 404);
         }
 

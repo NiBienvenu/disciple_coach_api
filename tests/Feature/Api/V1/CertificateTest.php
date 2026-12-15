@@ -4,7 +4,9 @@ namespace Tests\Feature\Api\V1;
 
 use App\Enums\ContentStatus;
 use App\Models\Certificate;
+use App\Enums\LevelProgressStatus;
 use App\Models\Level;
+use App\Models\LevelProgress;
 use App\Models\Quiz;
 use App\Models\QuizAttempt;
 use App\Models\User;
@@ -48,8 +50,20 @@ class CertificateTest extends TestCase
             'submitted_at' => now(),
         ]);
 
+        // A later level exists: approving order 5 must NOT issue the certificate.
+        $level7 = Level::query()->create([
+            'slug' => 'track_7',
+            'order' => 7,
+            'status' => ContentStatus::Published,
+        ]);
         $service = app(CertificateService::class);
-        $cert = $service->issueIfEligible($disciple, $attempt, $level5);
+        LevelProgress::query()->create(['user_id' => $disciple->id, 'level_id' => $level5->id, 'status' => LevelProgressStatus::Approved]);
+        $this->assertNull($service->issueIfEligible($disciple, $attempt, $level5));
+
+        // Last level approved too: certificate issued.
+        LevelProgress::query()->create(['user_id' => $disciple->id, 'level_id' => $level7->id, 'status' => LevelProgressStatus::Approved]);
+        $attempt->update(['level_id' => $level7->id]);
+        $cert = $service->issueIfEligible($disciple, $attempt, $level7);
 
         $this->assertNotNull($cert);
         $this->assertTrue(Certificate::query()->where('user_id', $disciple->id)->exists());

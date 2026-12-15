@@ -35,6 +35,8 @@ final class CertificateRenderer
      *   code: string,
      *   national: ?string,
      *   digital: ?string,
+     *   parts?: list<string>,
+     *   levels?: list<string>,
      * }  $data
      * @return string JPEG bytes
      */
@@ -93,10 +95,19 @@ final class CertificateRenderer
 
         // Brief
         $coach = trim((string) $data['coach']);
-        $brief = 'pour avoir achevé avec succès les cinq niveaux du parcours de formation de disciples DiscipleCoach';
-        $brief .= $coach !== '' ? ', accompagné(e) par son coach '.$coach.'.' : '.';
-        $brief .= ' Il/elle a acquis les compétences pour grandir dans sa relation avec Dieu, vivre en disciple de Jésus-Christ et aider d\'autres personnes à devenir disciples.';
-        $this->paragraph($brief, 'WorkSans-Regular', 36, $cx, 1090, 1950, 60, $this->c['ink'], $coach);
+        $parts = $data['parts'] ?? [];
+        if ($parts === []) {
+            $parts = ['Connecte ta vie à Jésus', 'Bâtis ton fondement en Christ', 'Faire des disciples'];
+        }
+        $levels = $data['levels'] ?? [];
+        $brief = 'pour avoir terminé tout le parcours de formation de disciples DiscipleCoach';
+        $brief .= $coach !== '' ? ', accompagné(e) par son coach '.$coach : '';
+        $brief .= ' : '.self::joinFr(array_map(fn ($p) => '« '.$p.' »', $parts));
+        if ($levels !== []) {
+            $brief .= ' ('.self::joinFr($levels).')';
+        }
+        $brief .= '. Il/elle a appris à connaître Jésus, à bâtir sa foi sur Christ et à faire d\'autres disciples.';
+        $this->paragraph($brief, 'WorkSans-Regular', 34, $cx, 1085, 2000, 56, $this->c['ink'], $coach);
 
         // Date and number, on one line under the text
         $dateText = 'Délivré le '.$data['date'];
@@ -104,8 +115,8 @@ final class CertificateRenderer
         $badgeText = 'N° '.$data['code'];
         $badgeW = $this->textWidth($badgeText, 'WorkSans-SemiBold', 26) + 68;
         $rowX = (int) ($cx - ($dateW + 40 + $badgeW) / 2);
-        $this->draw($dateText, 'Fraunces-Bold', 40, $rowX, 1445, $this->c['navy']);
-        $this->badge((int) ($rowX + $dateW + 40 + $badgeW / 2), 1431, $badgeText);
+        $this->draw($dateText, 'Fraunces-Bold', 40, $rowX, 1470, $this->c['navy']);
+        $this->badge((int) ($rowX + $dateW + 40 + $badgeW / 2), 1456, $badgeText);
 
         // Signatures: digital coordinator on the left, national director on
         // the right, one shared seal between them overlapping both lines.
@@ -125,6 +136,18 @@ final class CertificateRenderer
         imagedestroy($this->img);
 
         return $jpeg;
+    }
+
+    /** "a, b et c" */
+    private static function joinFr(array $items): string
+    {
+        $items = array_values($items);
+        if (count($items) <= 1) {
+            return $items[0] ?? '';
+        }
+        $last = array_pop($items);
+
+        return implode(', ', $items).' et '.$last;
     }
 
     private function drawFrame(int $w, int $h): void

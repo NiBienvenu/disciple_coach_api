@@ -4,7 +4,10 @@ namespace App\Services\Certificates;
 
 use App\Models\AppSetting;
 use App\Models\Certificate;
+use App\Enums\ContentStatus;
+use App\Enums\LevelProgressStatus;
 use App\Models\CoachDiscipleRelationship;
+use App\Models\LevelProgress;
 use App\Models\Level;
 use App\Models\QuizAttempt;
 use App\Models\User;
@@ -17,16 +20,22 @@ class CertificateService
     public function __construct(private readonly UserCacheService $userCache) {}
 
     /**
-     * Issue end-of-journey certificate when level order=5 is advancement-approved.
-     * PDF generated once and stored; subsequent calls return the existing row.
+     * Issue the end-of-journey certificate once the LAST published level is
+     * approved and every published level is approved. (It used to check
+     * "order = 5", which became level 3 when parts 1 and 2 were added.)
      */
     public function issueIfEligible(User $user, QuizAttempt $attempt, Level $level): ?Certificate
     {
-        if ((int) $level->order !== 5) {
+        if (! $attempt->advancement_approved) {
             return null;
         }
 
-        if (! $attempt->advancement_approved) {
+        $lastId = $this->publishedLevels()->last()?->id;
+        if ($lastId === null || (int) $level->id !== (int) $lastId) {
+            return null;
+        }
+
+        if (! $this->hasCompletedJourney($user)) {
             return null;
         }
 
@@ -65,7 +74,8 @@ class CertificateService
             CacheKeyCertificate::meta($user->id),
             function () use ($user) {
                 $certificate = Certificate::query()->where('user_id', $user->id)->first();
-                if ($certificate === null) {
+                // Hide certificates issued too early by the old "order = 5" rule.
+                if ($certificate === null || ! $this->hasCompletedJourney($user)) {
                     return ['present' => false];
                 }
 
@@ -88,13 +98,77 @@ class CertificateService
         return ($cached['present'] ?? false) ? ($cached['data'] ?? null) : null;
     }
 
+    /** True when every published level is approved for [$user]. */
+    public function hasCompletedJourney(User $user): bool
+    {
+        $levelIds = $this->publishedLevels()->pluck('id');
+        if ($levelIds->isEmpty()) {
+            return false;
+        }
+
+        $approved = LevelProgress::query()
+            ->where('user_id', $user->id)
+            ->whereIn('level_id', $levelIds)
+            ->where('status', LevelProgressStatus::Approved)
+            ->count();
+
+        return $approved >= $levelIds->count();
+    }
+
+    /**
+     * @return \Illuminate\Support\Collection<int, Level>
+     */
+    private function publishedLevels(): \Illuminate\Support\Collection
+    {
+        return Level::query()
+            ->where('status', ContentStatus::Published)
+            ->orderBy('order')
+            ->with('translations')
+            ->get();
+    }
+
+    /**
+     * What the disciple learned, for the certificate text: the part titles
+     * and the level names of the last part, in French.
+     *
+     * @return array{parts: list<string>, levels: list<string>}
+     */
+    private function journeySummary(): array
+    {
+        $levels = $this->publishedLevels();
+        $parts = [];
+        $lastPart = $levels->max('part');
+        $lastPartLevels = [];
+        foreach ($levels as $level) {
+            $t = $level->translationFor('fr');
+            $partTitle = trim((string) ($t?->part_title ?: ''));
+            if ($partTitle === '' && (int) $level->part !== (int) $lastPart) {
+                $partTitle = trim((string) ($t?->title ?? ''));
+            }
+            if ($partTitle !== '' && ! in_array($partTitle, $parts, true)) {
+                $parts[] = $partTitle;
+            }
+            if ((int) $level->part === (int) $lastPart) {
+                // "Niveau 3 : Avancée" -> "Avancée"
+                $name = preg_replace('/^\s*Niveau\s*\d+\s*:\s*/iu', '', (string) ($t?->title ?? '')) ?? '';
+                // "Formation des Formateurs (5TT)" -> "Formation des Formateurs"
+                $name = preg_replace('/\s*\([^)]*\)\s*$/u', '', $name) ?? $name;
+                if (trim($name) !== '') {
+                    $lastPartLevels[] = trim($name);
+                }
+            }
+        }
+
+        return ['parts' => $parts, 'levels' => $lastPartLevels];
+    }
+
     /** Admin settings: names printed under the two signatures. */
     public const NATIONAL_KEY = 'certificate.national_coordinator';
 
     public const DIGITAL_KEY = 'certificate.digital_coordinator';
 
     /** Bump when the drawing changes, so old PDFs are redrawn. */
-    private const DESIGN_VERSION = 3;
+    private const DESIGN_VERSION = 4;
 
     /**
      * Path of the PDF for the current design, names and coach. When any of
@@ -127,7 +201,7 @@ class CertificateService
     }
 
     /**
-     * @return array{recipient: string, coach: ?string, date: string, code: string, national: ?string, digital: ?string}
+     * @return array{recipient: string, coach: ?string, date: string, code: string, national: ?string, digital: ?string, parts: list<string>, levels: list<string>}
      */
     private function pdfData(Certificate $certificate): array
     {
@@ -140,6 +214,7 @@ class CertificateService
             'code' => (string) $certificate->code,
             'national' => AppSetting::get(self::NATIONAL_KEY),
             'digital' => AppSetting::get(self::DIGITAL_KEY),
+            ...$this->journeySummary(),
         ];
     }
 
@@ -195,7 +270,7 @@ class CertificateService
             ['text' => "Certificat d'accomplissement", 'x' => 270, 'y' => 470, 'size' => 22],
             ['text' => 'Ce certificat est decerne a', 'x' => 335, 'y' => 420, 'size' => 12],
             ['text' => $data['recipient'], 'x' => 290, 'y' => 380, 'size' => 22],
-            ['text' => 'pour avoir acheve les cinq niveaux du parcours DiscipleCoach', 'x' => 220, 'y' => 320, 'size' => 12],
+            ['text' => 'pour avoir termine tout le parcours DiscipleCoach', 'x' => 260, 'y' => 320, 'size' => 12],
         ];
         if ($data['coach']) {
             $lines[] = ['text' => 'accompagne(e) par son coach '.$data['coach'], 'x' => 260, 'y' => 300, 'size' => 12];
