@@ -12,6 +12,7 @@ class Certificate extends Model
      */
     protected $fillable = [
         'user_id',
+        'type',
         'code',
         'recipient_name',
         'issued_at',

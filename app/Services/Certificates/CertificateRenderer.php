@@ -29,14 +29,15 @@ final class CertificateRenderer
 
     /**
      * @param  array{
+     *   eyebrow?: string,
+     *   title?: string,
+     *   brief: string,
      *   recipient: string,
      *   coach: ?string,
      *   date: string,
      *   code: string,
      *   national: ?string,
      *   digital: ?string,
-     *   parts?: list<string>,
-     *   levels?: list<string>,
      * }  $data
      * @return string JPEG bytes
      */
@@ -72,8 +73,13 @@ final class CertificateRenderer
         $this->placeImage($this->dir.'/logo.png', $cx, 160, 400, null, centerX: true);
 
         // Eyebrow + title
-        $this->spaced('CERTIFICAT DE FIN DE PARCOURS', 'WorkSans-SemiBold', 34, $cx, 530, $this->c['goldDark'], 14);
-        $this->centered("Certificat d'accomplissement", 'Fraunces-Bold', 104, $cx, 670, $this->c['navy']);
+        $this->spaced($data['eyebrow'] ?? 'CERTIFICAT', 'WorkSans-SemiBold', 34, $cx, 530, $this->c['goldDark'], 14);
+        $title = $data['title'] ?? "Certificat d'accomplissement";
+        $titleSize = 104;
+        while ($titleSize > 64 && $this->textWidth($title, 'Fraunces-Bold', $titleSize) > $w - 700) {
+            $titleSize -= 4;
+        }
+        $this->centered($title, 'Fraunces-Bold', $titleSize, $cx, 670, $this->c['navy']);
 
         // Small gold divider with a diamond
         imagesetthickness($this->img, 4);
@@ -95,19 +101,7 @@ final class CertificateRenderer
 
         // Brief
         $coach = trim((string) $data['coach']);
-        $parts = $data['parts'] ?? [];
-        if ($parts === []) {
-            $parts = ['Connecte ta vie à Jésus', 'Bâtis ton fondement en Christ', 'Faire des disciples'];
-        }
-        $levels = $data['levels'] ?? [];
-        $brief = 'pour avoir terminé tout le parcours de formation de disciples DiscipleCoach';
-        $brief .= $coach !== '' ? ', accompagné(e) par son coach '.$coach : '';
-        $brief .= ' : '.self::joinFr(array_map(fn ($p) => '« '.$p.' »', $parts));
-        if ($levels !== []) {
-            $brief .= ' ('.self::joinFr($levels).')';
-        }
-        $brief .= '. Il/elle a appris à connaître Jésus, à bâtir sa foi sur Christ et à faire d\'autres disciples.';
-        $this->paragraph($brief, 'WorkSans-Regular', 34, $cx, 1085, 2000, 56, $this->c['ink'], $coach);
+        $this->paragraph((string) $data['brief'], 'WorkSans-Regular', 36, $cx, 1090, 1950, 60, $this->c['ink'], $coach);
 
         // Date and number, on one line under the text
         $dateText = 'Délivré le '.$data['date'];

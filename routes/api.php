@@ -73,6 +73,10 @@ Route::middleware(['throttle:api', 'auth:sanctum'])->group(function (): void {
 
     Route::get('/me/certificate', [CertificateController::class, 'show'])->name('me.certificate');
     Route::get('/me/certificate/download', [CertificateController::class, 'download'])->name('me.certificate.download');
+    Route::get('/me/certificates', [CertificateController::class, 'index'])->name('me.certificates');
+    Route::get('/me/certificates/{type}/download', [CertificateController::class, 'downloadType'])
+        ->whereIn('type', ['multiplier', 'trainer'])
+        ->name('me.certificates.download');
 
     Route::post('/levels/{level}/quiz-attempts', [QuizAttemptController::class, 'store'])->name('levels.quiz-attempts.store');
     Route::get('/me/quiz-attempts', [QuizAttemptController::class, 'mine'])->name('me.quiz-attempts');

@@ -20,27 +20,30 @@ class CertificateTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_certificate_issued_only_for_level_order_five(): void
+    /** Part 3 with 5 levels (orders 3..7), like the real curriculum. */
+    private function makeLevels(): array
     {
-        Role::findOrCreate('disciple');
+        Level::query()->create(['slug' => 'track_connect', 'order' => 1, 'part' => 1, 'status' => ContentStatus::Published]);
+        Level::query()->create(['slug' => 'track_build', 'order' => 2, 'part' => 2, 'status' => ContentStatus::Published]);
+        $levels = [];
+        for ($i = 1; $i <= 5; $i++) {
+            $levels[$i] = Level::query()->create(['slug' => 'track_'.$i, 'order' => $i + 2, 'part' => 3, 'status' => ContentStatus::Published]);
+        }
 
-        $disciple = User::factory()->create();
-        $disciple->assignRole('disciple');
+        return $levels;
+    }
 
-        $level5 = Level::query()->create([
-            'slug' => 'track_5',
-            'order' => 5,
-            'status' => ContentStatus::Published,
-        ]);
+    private function approve(User $user, Level $level): QuizAttempt
+    {
+        LevelProgress::query()->updateOrCreate(
+            ['user_id' => $user->id, 'level_id' => $level->id],
+            ['status' => LevelProgressStatus::Approved],
+        );
+        $quiz = Quiz::query()->firstOrCreate(['level_id' => $level->id], ['status' => ContentStatus::Published]);
 
-        $quiz = Quiz::query()->create([
-            'level_id' => $level5->id,
-            'status' => ContentStatus::Published,
-        ]);
-
-        $attempt = QuizAttempt::query()->create([
-            'user_id' => $disciple->id,
-            'level_id' => $level5->id,
+        return QuizAttempt::query()->create([
+            'user_id' => $user->id,
+            'level_id' => $level->id,
             'quiz_id' => $quiz->id,
             'score' => 1,
             'status' => 'approved',
@@ -49,36 +52,44 @@ class CertificateTest extends TestCase
             'advancement_approved_at' => now(),
             'submitted_at' => now(),
         ]);
+    }
 
-        // A later level exists: approving order 5 must NOT issue the certificate.
-        $level7 = Level::query()->create([
-            'slug' => 'track_7',
-            'order' => 7,
-            'status' => ContentStatus::Published,
-        ]);
+    public function test_multiplier_after_leadership_and_trainer_after_last_level(): void
+    {
+        $levels = $this->makeLevels();
+        $disciple = User::factory()->create();
         $service = app(CertificateService::class);
-        LevelProgress::query()->create(['user_id' => $disciple->id, 'level_id' => $level5->id, 'status' => LevelProgressStatus::Approved]);
-        $this->assertNull($service->issueIfEligible($disciple, $attempt, $level5));
 
-        // Last level approved too: certificate issued.
-        LevelProgress::query()->create(['user_id' => $disciple->id, 'level_id' => $level7->id, 'status' => LevelProgressStatus::Approved]);
-        $attempt->update(['level_id' => $level7->id]);
-        $cert = $service->issueIfEligible($disciple, $attempt, $level7);
+        foreach (Level::query()->orderBy('order')->get() as $level) {
+            if ((int) $level->order >= 6) {
+                break;
+            }
+            $service->issueIfEligible($disciple, $this->approve($disciple, $level), $level);
+        }
+        // Up to "Niveau 3": no certificate yet.
+        $this->assertSame(0, Certificate::query()->count());
 
-        $this->assertNotNull($cert);
-        $this->assertTrue(Certificate::query()->where('user_id', $disciple->id)->exists());
-        $this->assertNotNull($cert->pdf_path);
+        // Niveau 4 (Leadership): multiplier certificate.
+        $service->issueIfEligible($disciple, $this->approve($disciple, $levels[4]), $levels[4]);
+        $this->assertTrue(Certificate::query()->where('type', 'multiplier')->exists());
+        $this->assertFalse(Certificate::query()->where('type', 'trainer')->exists());
 
         Sanctum::actingAs($disciple);
-        $this->getJson('/api/v1/me/certificate')
-            ->assertOk()
-            ->assertJsonPath('data.code', $cert->code);
+        $this->getJson('/api/v1/me/certificates')->assertOk()->assertJsonCount(1, 'data');
+        $this->get('/api/v1/me/certificates/trainer/download')->assertNotFound();
+        $this->get('/api/v1/me/certificates/multiplier/download')->assertOk();
 
-        $this->get('/api/v1/me/certificate/download')
-            ->assertOk();
+        // Niveau 5: trainer certificate too.
+        $service->issueIfEligible($disciple, $this->approve($disciple, $levels[5]), $levels[5]);
+        $this->getJson('/api/v1/me/certificates')
+            ->assertOk()
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('data.1.type', 'trainer');
 
         // Admin sets the signers: the next download draws a new PDF.
-        $before = $cert->fresh()->pdf_path;
+        $trainer = Certificate::query()->where('type', 'trainer')->firstOrFail();
+        $this->get('/api/v1/me/certificates/trainer/download')->assertOk();
+        $before = $trainer->fresh()->pdf_path;
         Role::findOrCreate('admin');
         $admin = User::factory()->create();
         $admin->assignRole('admin');
@@ -91,9 +102,18 @@ class CertificateTest extends TestCase
             ->assertJsonPath('data.digital_coordinator', null);
 
         Sanctum::actingAs($disciple);
-        $response = $this->get('/api/v1/me/certificate/download')->assertOk();
+        $response = $this->get('/api/v1/me/certificates/trainer/download')->assertOk();
         $this->assertStringStartsWith('%PDF', file_get_contents($response->baseResponse->getFile()->getPathname()));
-        $this->assertNotSame($before, $cert->fresh()->pdf_path);
+        $this->assertNotSame($before, $trainer->fresh()->pdf_path);
+    }
+
+    public function test_skipped_level_blocks_certificate(): void
+    {
+        $levels = $this->makeLevels();
+        $disciple = User::factory()->create();
+        // Only Leadership approved, earlier levels not: nothing issued.
+        app(CertificateService::class)->issueIfEligible($disciple, $this->approve($disciple, $levels[4]), $levels[4]);
+        $this->assertSame(0, Certificate::query()->count());
     }
 
     public function test_only_admin_can_edit_certificate_settings(): void
@@ -102,36 +122,5 @@ class CertificateTest extends TestCase
         Sanctum::actingAs($user);
         $this->putJson('/api/v1/admin/certificate-settings', ['national_coordinator' => 'X'])
             ->assertForbidden();
-    }
-
-    public function test_certificate_not_issued_for_earlier_levels(): void
-    {
-        $disciple = User::factory()->create();
-        $level1 = Level::query()->create([
-            'slug' => 'track_1',
-            'order' => 1,
-            'status' => ContentStatus::Published,
-        ]);
-
-        $quiz = Quiz::query()->create([
-            'level_id' => $level1->id,
-            'status' => ContentStatus::Published,
-        ]);
-
-        $attempt = QuizAttempt::query()->create([
-            'user_id' => $disciple->id,
-            'level_id' => $level1->id,
-            'quiz_id' => $quiz->id,
-            'score' => 1,
-            'status' => 'approved',
-            'mentor_status' => 'approved',
-            'advancement_approved' => true,
-            'advancement_approved_at' => now(),
-            'submitted_at' => now(),
-        ]);
-
-        $cert = app(CertificateService::class)->issueIfEligible($disciple, $attempt, $level1);
-        $this->assertNull($cert);
-        $this->assertSame(0, Certificate::query()->count());
     }
 }
