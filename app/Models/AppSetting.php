@@ -19,7 +19,14 @@ class AppSetting extends Model
 
     public static function get(string $key, ?string $default = null): ?string
     {
-        return static::query()->whereKey($key)->value('value') ?? $default;
+        try {
+            return static::query()->whereKey($key)->value('value') ?? $default;
+        } catch (\Throwable $e) {
+            // Table not migrated yet on this server: behave as "not set".
+            report($e);
+
+            return $default;
+        }
     }
 
     public static function put(string $key, ?string $value): void

@@ -40,6 +40,9 @@ final class CertificateRenderer
      */
     public function render(array $data): string
     {
+        if (! function_exists('imagettftext')) {
+            throw new \RuntimeException('GD with FreeType is required to draw the certificate.');
+        }
         $w = self::WIDTH;
         $h = self::HEIGHT;
         $this->img = imagecreatetruecolor($w, $h);
@@ -95,24 +98,29 @@ final class CertificateRenderer
         $brief .= ' Il/elle a acquis les compétences pour grandir dans sa relation avec Dieu, vivre en disciple de Jésus-Christ et aider d\'autres personnes à devenir disciples.';
         $this->paragraph($brief, 'WorkSans-Regular', 36, $cx, 1090, 1950, 60, $this->c['ink'], $coach);
 
-        // Signatures
-        $sigY = 1760;
-        $leftX = 720;
-        $rightX = $w - 720;
-        // Seal above the national coordinator, slightly tilted like a real stamp
-        $this->placeImage($this->dir.'/stamp.png', $leftX, $sigY - 330, 290, -8.0, centerX: true);
-        $this->signature($leftX, $sigY, $data['national'], 'Coordinateur de la Stratégie Nationale');
-        $this->signature($rightX, $sigY, $data['digital'], 'Coordinateur de la Stratégie Digitale');
+        // Date and number, on one line under the text
+        $dateText = 'Délivré le '.$data['date'];
+        $dateW = $this->textWidth($dateText, 'Fraunces-Bold', 40);
+        $badgeText = 'N° '.$data['code'];
+        $badgeW = $this->textWidth($badgeText, 'WorkSans-SemiBold', 26) + 68;
+        $rowX = (int) ($cx - ($dateW + 40 + $badgeW) / 2);
+        $this->draw($dateText, 'Fraunces-Bold', 40, $rowX, 1445, $this->c['navy']);
+        $this->badge((int) ($rowX + $dateW + 40 + $badgeW / 2), 1431, $badgeText);
 
-        // Date + reference badge in the middle
-        $this->centered('Délivré le', 'WorkSans-Regular', 30, $cx, $sigY - 70, $this->c['taupe']);
-        $this->centered($data['date'], 'Fraunces-Bold', 46, $cx, $sigY - 10, $this->c['navy']);
-        $this->badge($cx, $sigY + 60, 'N° '.$data['code']);
+        // Signatures: digital coordinator on the left, national director on
+        // the right, one shared seal between them overlapping both lines.
+        $sigY = 1700;
+        $leftX = $cx - 560;
+        $rightX = $cx + 560;
+        $this->signature($leftX, $sigY, $data['digital'], 'Coordinateur de la Stratégie Digitale');
+        $this->signature($rightX, $sigY, $data['national'], 'Directeur National');
+        // Drawn last so it sits over the inner ends of both lines, like a real stamp.
+        $this->placeImage($this->dir.'/stamp.png', $cx, $sigY - 200, 330, -8.0, centerX: true);
 
         $this->centered('Campus pour Christ au Burundi  ·  DiscipleCoach', 'WorkSans-Medium', 28, $cx, $h - 120, $this->c['taupe']);
 
         ob_start();
-        imagejpeg($this->img, null, 90);
+        imagejpeg($this->img, null, 82); // smaller file, still sharp
         $jpeg = (string) ob_get_clean();
         imagedestroy($this->img);
 

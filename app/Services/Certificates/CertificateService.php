@@ -94,7 +94,7 @@ class CertificateService
     public const DIGITAL_KEY = 'certificate.digital_coordinator';
 
     /** Bump when the drawing changes, so old PDFs are redrawn. */
-    private const DESIGN_VERSION = 2;
+    private const DESIGN_VERSION = 3;
 
     /**
      * Path of the PDF for the current design, names and coach. When any of
@@ -173,9 +173,38 @@ class CertificateService
      */
     private function writePdf(string $relative, array $data): void
     {
-        $jpeg = (new CertificateRenderer)->render($data);
-        $pdf = SimplePdf::imagePageA4($jpeg, CertificateRenderer::WIDTH, CertificateRenderer::HEIGHT);
+        try {
+            $jpeg = (new CertificateRenderer)->render($data);
+            $pdf = SimplePdf::imagePageA4($jpeg, CertificateRenderer::WIDTH, CertificateRenderer::HEIGHT);
+        } catch (\Throwable $e) {
+            // GD or FreeType missing on the server: never block the download,
+            // fall back to a plain text certificate and log why.
+            report($e);
+            $pdf = $this->plainPdf($data);
+        }
         Storage::disk('public')->put($relative, $pdf);
+    }
+
+    /**
+     * @param  array{recipient: string, coach: ?string, date: string, code: string, national: ?string, digital: ?string}  $data
+     */
+    private function plainPdf(array $data): string
+    {
+        $lines = [
+            ['text' => 'Campus pour Christ au Burundi - DiscipleCoach', 'x' => 250, 'y' => 520, 'size' => 12],
+            ['text' => "Certificat d'accomplissement", 'x' => 270, 'y' => 470, 'size' => 22],
+            ['text' => 'Ce certificat est decerne a', 'x' => 335, 'y' => 420, 'size' => 12],
+            ['text' => $data['recipient'], 'x' => 290, 'y' => 380, 'size' => 22],
+            ['text' => 'pour avoir acheve les cinq niveaux du parcours DiscipleCoach', 'x' => 220, 'y' => 320, 'size' => 12],
+        ];
+        if ($data['coach']) {
+            $lines[] = ['text' => 'accompagne(e) par son coach '.$data['coach'], 'x' => 260, 'y' => 300, 'size' => 12];
+        }
+        $lines[] = ['text' => 'Delivre le '.$data['date'].'  -  N. '.$data['code'], 'x' => 260, 'y' => 240, 'size' => 11];
+        $lines[] = ['text' => ($data['digital'] ?? '').'  Coordinateur de la Strategie Digitale', 'x' => 60, 'y' => 120, 'size' => 10];
+        $lines[] = ['text' => ($data['national'] ?? '').'  Directeur National', 'x' => 520, 'y' => 120, 'size' => 10];
+
+        return SimplePdf::landscapeA4($lines);
     }
 }
 
