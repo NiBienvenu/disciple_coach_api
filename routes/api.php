@@ -154,6 +154,8 @@ Route::middleware(['throttle:api', 'auth:sanctum'])->group(function (): void {
         Route::delete('/content/quiz-questions/{question}', [ContentAdminController::class, 'destroyQuestion'])->name('admin.content.questions.destroy');
 
         // Push diagnostics
+        Route::get('/certificate-settings', [\App\Http\Controllers\Api\V1\CertificateSettingsController::class, 'show'])->name('admin.certificate-settings.show');
+        Route::put('/certificate-settings', [\App\Http\Controllers\Api\V1\CertificateSettingsController::class, 'update'])->name('admin.certificate-settings.update');
         Route::get('/push/status', [AdminController::class, 'pushStatus'])->name('admin.push.status');
         Route::post('/push/test', [AdminController::class, 'pushTest'])->name('admin.push.test');
     });

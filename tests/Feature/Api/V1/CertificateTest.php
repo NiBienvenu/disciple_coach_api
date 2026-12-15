@@ -62,6 +62,32 @@ class CertificateTest extends TestCase
 
         $this->get('/api/v1/me/certificate/download')
             ->assertOk();
+
+        // Admin sets the signers: the next download draws a new PDF.
+        $before = $cert->fresh()->pdf_path;
+        Role::findOrCreate('admin');
+        $admin = User::factory()->create();
+        $admin->assignRole('admin');
+        Sanctum::actingAs($admin);
+        $this->putJson('/api/v1/admin/certificate-settings', [
+            'national_coordinator' => '  Jean National ',
+            'digital_coordinator' => '',
+        ])->assertOk()
+            ->assertJsonPath('data.national_coordinator', 'Jean National')
+            ->assertJsonPath('data.digital_coordinator', null);
+
+        Sanctum::actingAs($disciple);
+        $response = $this->get('/api/v1/me/certificate/download')->assertOk();
+        $this->assertStringStartsWith('%PDF', file_get_contents($response->baseResponse->getFile()->getPathname()));
+        $this->assertNotSame($before, $cert->fresh()->pdf_path);
+    }
+
+    public function test_only_admin_can_edit_certificate_settings(): void
+    {
+        $user = User::factory()->create();
+        Sanctum::actingAs($user);
+        $this->putJson('/api/v1/admin/certificate-settings', ['national_coordinator' => 'X'])
+            ->assertForbidden();
     }
 
     public function test_certificate_not_issued_for_earlier_levels(): void

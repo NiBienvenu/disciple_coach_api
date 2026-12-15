@@ -50,6 +50,38 @@ final class SimplePdf
         return $pdf;
     }
 
+    /**
+     * One A4 landscape page filled by a JPEG image.
+     */
+    public static function imagePageA4(string $jpeg, int $pxWidth, int $pxHeight): string
+    {
+        $objects = [];
+        $objects[] = '<< /Type /Catalog /Pages 2 0 R >>';
+        $objects[] = '<< /Type /Pages /Kids [3 0 R] /Count 1 >>';
+        $objects[] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R >> >> >>';
+        $content = "q\n842 0 0 595 0 0 cm\n/Im1 Do\nQ";
+        $objects[] = '<< /Length '.strlen($content)." >>\nstream\n{$content}\nendstream";
+        $objects[] = '<< /Type /XObject /Subtype /Image /Width '.$pxWidth.' /Height '.$pxHeight
+            .' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length '.strlen($jpeg)
+            ." >>\nstream\n{$jpeg}\nendstream";
+
+        $pdf = "%PDF-1.4\n";
+        $offsets = [0];
+        foreach ($objects as $i => $obj) {
+            $offsets[] = strlen($pdf);
+            $pdf .= ($i + 1)." 0 obj\n{$obj}\nendobj\n";
+        }
+        $xref = strlen($pdf);
+        $count = count($objects) + 1;
+        $pdf .= "xref\n0 {$count}\n0000000000 65535 f \n";
+        for ($i = 1; $i < $count; $i++) {
+            $pdf .= sprintf("%010d 00000 n \n", $offsets[$i]);
+        }
+        $pdf .= "trailer\n<< /Size {$count} /Root 1 0 R >>\nstartxref\n{$xref}\n%%EOF";
+
+        return $pdf;
+    }
+
     private static function escape(string $text): string
     {
         // Helvetica core font: strip non-latin1 safely for certificate names.

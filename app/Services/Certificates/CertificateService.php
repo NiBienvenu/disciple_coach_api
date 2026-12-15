@@ -2,7 +2,9 @@
 
 namespace App\Services\Certificates;
 
+use App\Models\AppSetting;
 use App\Models\Certificate;
+use App\Models\CoachDiscipleRelationship;
 use App\Models\Level;
 use App\Models\QuizAttempt;
 use App\Models\User;
@@ -86,38 +88,94 @@ class CertificateService
         return ($cached['present'] ?? false) ? ($cached['data'] ?? null) : null;
     }
 
+    /** Admin settings: names printed under the two signatures. */
+    public const NATIONAL_KEY = 'certificate.national_coordinator';
+
+    public const DIGITAL_KEY = 'certificate.digital_coordinator';
+
+    /** Bump when the drawing changes, so old PDFs are redrawn. */
+    private const DESIGN_VERSION = 2;
+
+    /**
+     * Path of the PDF for the current design, names and coach. When any of
+     * them changes (admin edits a name), the PDF is drawn again.
+     */
     public function absolutePdfPath(Certificate $certificate): ?string
     {
-        if ($certificate->pdf_path === null || ! Storage::disk('public')->exists($certificate->pdf_path)) {
-            $path = $this->generatePdf($certificate);
-            $certificate->update(['pdf_path' => $path]);
-            $certificate->refresh();
+        $data = $this->pdfData($certificate);
+        $relative = $this->pdfRelativePath($certificate, $data);
+
+        if ($certificate->pdf_path !== $relative || ! Storage::disk('public')->exists($relative)) {
+            $old = $certificate->pdf_path;
+            $this->writePdf($relative, $data);
+            $certificate->update(['pdf_path' => $relative]);
+            if ($old !== null && $old !== $relative) {
+                Storage::disk('public')->delete($old);
+            }
         }
 
-        return Storage::disk('public')->path($certificate->pdf_path);
+        return Storage::disk('public')->path($relative);
     }
 
     private function generatePdf(Certificate $certificate): string
     {
-        $relative = 'certificates/'.$certificate->user_id.'/'.$certificate->code.'.pdf';
-        $issuedAt = $certificate->issued_at?->format('d/m/Y') ?? now()->format('d/m/Y');
-
-        $pdf = SimplePdf::landscapeA4([
-            ['text' => 'Campus pour Christ Burundi - DiscipleCoach', 'x' => 180, 'y' => 520, 'size' => 12],
-            ['text' => 'Certificat de parcours / Certificate of Completion', 'x' => 160, 'y' => 470, 'size' => 18],
-            ['text' => 'Est decerne a / Awarded to', 'x' => 300, 'y' => 410, 'size' => 12],
-            ['text' => $certificate->recipient_name, 'x' => 250, 'y' => 370, 'size' => 22],
-            ['text' => 'pour avoir acheve le parcours DiscipleCoach (niveaux 1 a 5),', 'x' => 150, 'y' => 300, 'size' => 11],
-            ['text' => 'valide par un coach apres approbation du niveau final.', 'x' => 170, 'y' => 280, 'size' => 11],
-            ['text' => 'for completing the DiscipleCoach discipleship journey (levels 1-5),', 'x' => 140, 'y' => 250, 'size' => 11],
-            ['text' => 'confirmed by a coach upon final-level approval.', 'x' => 190, 'y' => 230, 'size' => 11],
-            ['text' => 'Date: '.$issuedAt, 'x' => 320, 'y' => 160, 'size' => 11],
-            ['text' => 'Ref: '.$certificate->code, 'x' => 300, 'y' => 135, 'size' => 11],
-        ]);
-
-        Storage::disk('public')->put($relative, $pdf);
+        $data = $this->pdfData($certificate);
+        $relative = $this->pdfRelativePath($certificate, $data);
+        $this->writePdf($relative, $data);
 
         return $relative;
+    }
+
+    /**
+     * @return array{recipient: string, coach: ?string, date: string, code: string, national: ?string, digital: ?string}
+     */
+    private function pdfData(Certificate $certificate): array
+    {
+        $issued = ($certificate->issued_at ?? now())->copy()->locale('fr');
+
+        return [
+            'recipient' => (string) $certificate->recipient_name,
+            'coach' => $this->coachName($certificate),
+            'date' => $issued->translatedFormat('j F Y'),
+            'code' => (string) $certificate->code,
+            'national' => AppSetting::get(self::NATIONAL_KEY),
+            'digital' => AppSetting::get(self::DIGITAL_KEY),
+        ];
+    }
+
+    /** The coach who approved the final level, or the disciple's coach. */
+    private function coachName(Certificate $certificate): ?string
+    {
+        $name = $certificate->quizAttempt?->coach?->name;
+        if ($name) {
+            return $name;
+        }
+
+        return CoachDiscipleRelationship::query()
+            ->where('disciple_id', $certificate->user_id)
+            ->latest('started_at')
+            ->with('coach')
+            ->first()?->coach?->name;
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function pdfRelativePath(Certificate $certificate, array $data): string
+    {
+        $hash = substr(md5(self::DESIGN_VERSION.'|'.json_encode($data)), 0, 8);
+
+        return 'certificates/'.$certificate->user_id.'/'.$certificate->code.'-'.$hash.'.pdf';
+    }
+
+    /**
+     * @param  array{recipient: string, coach: ?string, date: string, code: string, national: ?string, digital: ?string}  $data
+     */
+    private function writePdf(string $relative, array $data): void
+    {
+        $jpeg = (new CertificateRenderer)->render($data);
+        $pdf = SimplePdf::imagePageA4($jpeg, CertificateRenderer::WIDTH, CertificateRenderer::HEIGHT);
+        Storage::disk('public')->put($relative, $pdf);
     }
 }
 
